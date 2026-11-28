@@ -7,6 +7,7 @@ import {
   MAX_INTENTOS_PENDIENTE, PENDIENTE_COOKIE, configWebauthn, createDosPasosStore, createPendientes, generarCodigo, normalizarCodigo,
 } from '../src/dosPasosService.js';
 import { createDosPasosCuentaRouter, createVerificacionRouter } from '../src/dosPasosRouter.js';
+import { crearEnviadorTelegram } from '../src/telegramCodigo.js';
 
 const config = { origin: 'https://app.example.test', rpID: 'app.example.test', rpName: 'Prueba' };
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest();
@@ -69,9 +70,10 @@ function storeEnMemoria() {
   };
 }
 
-async function servidor(t, { obligatorio = false, correoFalla = false } = {}) {
+async function servidor(t, { obligatorio = false, correoFalla = false, telegram = true, telegramFalla = false } = {}) {
   const reloj = { ahora: Date.now() };
   const correos = [];
+  const telegramas = [];
   const store = storeEnMemoria();
   const pendientes = createPendientes();
   const session = { userId: 5, email: 'ana@example.com' };
@@ -88,6 +90,7 @@ async function servidor(t, { obligatorio = false, correoFalla = false } = {}) {
     esperaMs: () => 0,
     now: () => reloj.ahora,
     enviarCorreo: async (email, datos) => { correos.push([email, datos]); return { sent: !correoFalla }; },
+    enviarTelegram: telegram ? async (cifrado, datos) => { telegramas.push([cifrado, datos]); return { sent: !telegramFalla }; } : null,
     completarLogin: async (_req, _res, pendiente, metodo) => { completados.push([pendiente.userId, metodo]); return '/inicio'; },
     registrarFallo: (_req, pendiente, motivo) => fallos.push([pendiente.userId, motivo]),
   }));
@@ -108,8 +111,9 @@ async function servidor(t, { obligatorio = false, correoFalla = false } = {}) {
     },
     body: form ? new URLSearchParams(body).toString() : JSON.stringify(body || {}),
   });
-  const pendiente = () => pendientes.crear({ userId: 5, email: 'ana@example.com', credentialHash: 'hash' });
-  return { store, pendientes, session, completados, fallos, avisos, post, pendiente, correos, reloj };
+  const pendiente = ({ telegramCifrado = null } = {}) => pendientes.crear({ userId: 5, email: 'ana@example.com', credentialHash: 'hash', telegramCifrado });
+  const pagina = (cookie) => fetch(`${base}/verificar`, { headers: { Cookie: `${PENDIENTE_COOKIE}=${cookie}` } });
+  return { store, pendientes, session, completados, fallos, avisos, post, pendiente, pagina, correos, telegramas, reloj };
 }
 
 async function registrar(ctx, autenticador, nombre = 'iPhone') {
@@ -323,6 +327,69 @@ test('at most three e-mail codes per sign-in, and a failed send leaves no code t
   const roto = await servidor(t, { correoFalla: true });
   const sinCorreo = roto.pendiente();
   assert.equal((await roto.post('/verificar/correo/enviar', {}, { cookie: sinCorreo, form: true })).status, 502);
-  assert.equal(roto.pendientes.obtener(sinCorreo).correo.hash, null);
+  assert.equal(roto.pendientes.obtener(sinCorreo).codigo.hash, null);
   assert.equal((await roto.post('/verificar/correo', { codigo: roto.correos[0][1].codigo }, { cookie: sinCorreo, form: true })).status, 401);
+});
+
+test('the Telegram code is offered only with a linked account and a bot, and finishes the sign-in', async (t) => {
+  const ctx = await servidor(t);
+  const sinTelegram = ctx.pendiente();
+  assert.ok(!(await (await ctx.pagina(sinTelegram)).text()).includes('/verificar/telegram/enviar'));
+  assert.equal((await ctx.post('/verificar/telegram/enviar', {}, { cookie: sinTelegram, form: true })).status, 400);
+  assert.equal(ctx.telegramas.length, 0);
+
+  const token = ctx.pendiente({ telegramCifrado: 'v1:cifrado-de-prueba' });
+  assert.ok((await (await ctx.pagina(token)).text()).includes('/verificar/telegram/enviar'));
+  const enviado = await ctx.post('/verificar/telegram/enviar', {}, { cookie: token, form: true });
+  assert.equal(enviado.status, 200);
+  assert.ok((await enviado.text()).includes('action="/verificar/telegram"'));
+  const [[cifrado, { codigo, minutos }]] = ctx.telegramas;
+  assert.equal(cifrado, 'v1:cifrado-de-prueba');
+  assert.match(codigo, /^[0-9]{6}$/);
+  assert.equal(minutos, 10);
+  assert.equal(ctx.correos.length, 0);
+
+  // Sends count across channels, and the newest code replaces the other channel's.
+  assert.equal((await ctx.post('/verificar/correo/enviar', {}, { cookie: token, form: true })).status, 429);
+  const ok = await ctx.post('/verificar/telegram', { codigo }, { cookie: token, form: true });
+  assert.equal(ok.status, 303);
+  assert.deepEqual(ctx.completados, [[5, 'Código por Telegram']]);
+
+  const sinBot = await servidor(t, { telegram: false });
+  const conCuenta = sinBot.pendiente({ telegramCifrado: 'v1:cifrado-de-prueba' });
+  assert.ok(!(await (await sinBot.pagina(conCuenta)).text()).includes('/verificar/telegram/enviar'));
+  assert.equal((await sinBot.post('/verificar/telegram/enviar', {}, { cookie: conCuenta, form: true })).status, 400);
+
+  const roto = await servidor(t, { telegramFalla: true });
+  const fallido = roto.pendiente({ telegramCifrado: 'v1:cifrado-de-prueba' });
+  assert.equal((await roto.post('/verificar/telegram/enviar', {}, { cookie: fallido, form: true })).status, 502);
+  assert.equal((await roto.post('/verificar/telegram', { codigo: roto.telegramas[0][1].codigo }, { cookie: fallido, form: true })).status, 401);
+});
+
+test('the Telegram sender posts to the bot chat without leaking the token', async () => {
+  assert.equal(crearEnviadorTelegram({ token: '' }), null);
+  const llamadas = [];
+  const enviar = crearEnviadorTelegram({
+    token: '123:token-de-prueba',
+    fetchImpl: async (url, opciones) => { llamadas.push([url, JSON.parse(opciones.body)]); return { ok: true, json: async () => ({ ok: true }) }; },
+  });
+  assert.deepEqual(await enviar(424242, { codigo: '123456', minutos: 10, ip: '203.0.113.7' }), { sent: true });
+  const [[url, cuerpo]] = llamadas;
+  assert.equal(url, 'https://api.telegram.org/bot123:token-de-prueba/sendMessage');
+  assert.equal(cuerpo.chat_id, '424242');
+  assert.ok(cuerpo.text.includes('<code>123456</code>') && cuerpo.text.includes('203.0.113.7'));
+
+  const errores = [];
+  const original = console.error;
+  console.error = (m) => errores.push(m);
+  try {
+    const bloqueado = crearEnviadorTelegram({ token: '123:token-de-prueba',
+      fetchImpl: async () => ({ ok: false, status: 403, json: async () => ({ ok: false, description: 'Forbidden: bot was blocked by the user' }) }) });
+    assert.deepEqual(await bloqueado(1, { codigo: '000000', minutos: 10 }), { sent: false });
+    const caido = crearEnviadorTelegram({ token: '123:token-de-prueba', fetchImpl: async () => { throw new TypeError('fetch failed'); } });
+    assert.deepEqual(await caido(1, { codigo: '000000', minutos: 10 }), { sent: false });
+  } finally {
+    console.error = original;
+  }
+  assert.ok(errores.every((m) => !m.includes('token-de-prueba')));
 });

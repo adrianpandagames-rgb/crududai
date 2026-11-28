@@ -51,6 +51,7 @@ import {
   PENDIENTE_COOKIE, PENDIENTE_MS, configWebauthn, createDosPasosStore, createPendientes, opcionesCookiePendiente,
 } from './src/dosPasosService.js';
 import { createDosPasosCuentaRouter, createVerificacionRouter } from './src/dosPasosRouter.js';
+import { crearEnviadorTelegram } from './src/telegramCodigo.js';
 
 
 const app = forwardAsyncErrors(express());
@@ -120,6 +121,7 @@ app.locals.auditSession = (req) => {
 const cuentas = createCuentaStore(pool);
 const notificaciones = createNotificacionesStore(pool);
 const dosPasos = createDosPasosStore(pool);
+const enviarCodigoTelegram = crearEnviadorTelegram();
 const loginsPendientes = createPendientes();
 setInterval(() => loginsPendientes.podar(), PENDIENTE_MS).unref();
 const webauthn = configWebauthn(process.env);
@@ -354,6 +356,12 @@ app.use('/verificar', createVerificacionRouter({
   completarLogin: completarLoginDosPasos,
   esperaMs: (req, pendiente) => loginRateLimiter.retryAfterMs(req.ip, pendiente.email),
   enviarCorreo: (email, datos) => notifyUser(email, 'codigo', datos),
+  // The Telegram ID stays encrypted in the pending sign-in and is only read here, to address the message.
+  enviarTelegram: enviarCodigoTelegram && (async (cifrado, datos) => {
+    let chatId;
+    try { chatId = decryptTelegramId(cifrado); } catch { return { sent: false }; }
+    return chatId ? enviarCodigoTelegram(chatId, datos) : { sent: false };
+  }),
   registrarFallo: (req, pendiente, motivo) => {
     loginRateLimiter.recordFailure(req.ip, pendiente.email);
     writeAuditLog({ userId: pendiente.userId, userEmail: pendiente.email, action: 'LOGIN_FAILED', requestPath: '/verificar',
@@ -413,7 +421,9 @@ app.post('/login', requireSameOrigin, async (req, res) => {
 
         // With a passkey on the account the password alone opens nothing: the session waits for /verificar.
         if (await dosPasos.activo(user.id)) {
-          const pendiente = loginsPendientes.crear({ userId: user.id, email: user.email, credentialHash: user.password });
+          const pendiente = loginsPendientes.crear({
+            userId: user.id, email: user.email, credentialHash: user.password, telegramCifrado: user.telegram_id_encrypted || null,
+          });
           res.cookie(PENDIENTE_COOKIE, pendiente, opcionesCookiePendiente());
           return res.redirect(303, '/verificar');
         }

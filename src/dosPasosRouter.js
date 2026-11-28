@@ -20,8 +20,10 @@ const leerCookie = (req, nombre) => {
 // or null when the account changed meanwhile (disabled, or its password changed).
 // `registrarFallo(req, pendiente, motivo)` writes the failed attempt to the audit log and the rate limiter.
 // `enviarCorreo(email, { codigo, minutos, ip })` mails the code and resolves to { sent }.
+// `enviarTelegram(telegramCifrado, { codigo, minutos, ip })` does the same in the bot's chat; null when the
+// server has no bot token, and then the option is not offered.
 export function createVerificacionRouter({
-  store, pendientes, config, completarLogin, registrarFallo, esperaMs, enviarCorreo, now = () => Date.now(),
+  store, pendientes, config, completarLogin, registrarFallo, esperaMs, enviarCorreo, enviarTelegram = null, now = () => Date.now(),
 }) {
   const router = express.Router();
 
@@ -39,8 +41,10 @@ export function createVerificacionRouter({
   const pagina = (res, status, pendiente, { error = null, aviso = null } = {}) => res.status(status).render('pages/verificar', {
     error, aviso, passkeysDisponibles: Boolean(config),
     correoOculto: ocultarCorreo(pendiente?.email),
-    codigoEnviado: Boolean(pendiente?.correo && pendiente.correo.expira > now()),
-    puedeEnviar: Boolean(pendiente) && (pendiente.correo?.envios || 0) < MAX_ENVIOS_CORREO,
+    codigoEnviado: Boolean(pendiente?.codigo?.hash && pendiente.codigo.expira > now()),
+    canalCodigo: pendiente?.codigo?.canal || null,
+    puedeEnviar: Boolean(pendiente) && (pendiente.codigo?.envios || 0) < MAX_ENVIOS_CORREO,
+    telegramDisponible: Boolean(enviarTelegram && pendiente?.telegramCifrado),
   });
   const bloqueado = (req, pendiente) => {
     const ms = esperaMs(req, pendiente);
@@ -69,49 +73,68 @@ export function createVerificacionRouter({
     return pagina(res, 200, pendiente);
   });
 
-  router.post('/correo/enviar', async (req, res, next) => {
+  const enviarPor = (canal) => async (req, res, next) => {
     const pendiente = pendienteDe(req);
     if (!pendiente) return res.redirect(303, '/');
-    const correo = pendiente.correo || { envios: 0, ultimo: 0 };
-    if (correo.envios >= MAX_ENVIOS_CORREO) {
+    if (canal === 'telegram' && !(enviarTelegram && pendiente.telegramCifrado)) {
+      return pagina(res, 400, pendiente, { error: 'Tu cuenta no tiene Telegram vinculado. Usa otro método.' });
+    }
+    const anterior = pendiente.codigo || { envios: 0, ultimo: 0 };
+    if (anterior.envios >= MAX_ENVIOS_CORREO) {
       return pagina(res, 429, pendiente, { error: 'Ya se enviaron los códigos permitidos. Usa el último que recibiste o vuelve a iniciar sesión.' });
     }
-    const faltan = correo.ultimo + ESPERA_REENVIO_MS - now();
+    const faltan = anterior.ultimo + ESPERA_REENVIO_MS - now();
     if (faltan > 0) {
       return pagina(res, 429, pendiente, { error: `Espera ${Math.ceil(faltan / 1000)} segundos para pedir otro código.` });
     }
     try {
       const codigo = generarCodigoCorreo();
-      // A new code replaces the previous one.
-      pendiente.correo = {
-        hash: hashCodigoCorreo(codigo), expira: now() + CODIGO_CORREO_MINUTOS * 60 * 1000, envios: correo.envios + 1, ultimo: now(),
+      // A new code replaces the previous one, whichever channel carried it; the sends count across channels.
+      pendiente.codigo = {
+        canal, hash: hashCodigoCorreo(codigo), expira: now() + CODIGO_CORREO_MINUTOS * 60 * 1000, envios: anterior.envios + 1, ultimo: now(),
       };
-      const { sent } = await enviarCorreo(pendiente.email, { codigo, minutos: CODIGO_CORREO_MINUTOS, ip: req.ip });
+      const datos = { codigo, minutos: CODIGO_CORREO_MINUTOS, ip: req.ip };
+      const { sent } = canal === 'telegram'
+        ? await enviarTelegram(pendiente.telegramCifrado, datos)
+        : await enviarCorreo(pendiente.email, datos);
       if (!sent) {
-        pendiente.correo.hash = null;
-        return pagina(res, 502, pendiente, { error: 'No se pudo enviar el correo. Usa tu llave de acceso o un código de recuperación.' });
+        pendiente.codigo.hash = null;
+        return pagina(res, 502, pendiente, {
+          error: canal === 'telegram'
+            ? 'No se pudo enviar por Telegram. Abre el bot, presiona Iniciar y vuelve a intentarlo, o usa otro método.'
+            : 'No se pudo enviar el correo. Usa tu llave de acceso o un código de recuperación.',
+        });
       }
-      return pagina(res, 200, pendiente, { aviso: `Te enviamos un código a ${ocultarCorreo(pendiente.email)}. Revisa también la carpeta de spam.` });
+      return pagina(res, 200, pendiente, {
+        aviso: canal === 'telegram'
+          ? 'Te enviamos un código por Telegram, en el chat con el bot.'
+          : `Te enviamos un código a ${ocultarCorreo(pendiente.email)}. Revisa también la carpeta de spam.`,
+      });
     } catch (error) {
       return next(error);
     }
-  });
+  };
 
-  router.post('/correo', async (req, res, next) => {
+  router.post('/correo/enviar', enviarPor('correo'));
+  router.post('/telegram/enviar', enviarPor('telegram'));
+
+  // One form checks the code of either channel; the audit log records which one it came by.
+  router.post(['/correo', '/telegram'], async (req, res, next) => {
     const pendiente = pendienteDe(req);
     if (!pendiente) return res.redirect(303, '/');
     const espera = bloqueado(req, pendiente);
     if (espera) return pagina(res, 429, pendiente, { error: espera });
     const codigo = String(req.body?.codigo || '');
     req.body = {};
-    const vigente = pendiente.correo?.expira > now() ? pendiente.correo.hash : null;
+    const vigente = pendiente.codigo?.expira > now() ? pendiente.codigo.hash : null;
     if (!codigoCorreoCoincide(vigente, codigo)) {
-      const { agotado, error } = fallo(req, res, pendiente, vigente ? 'El código del correo no es correcto.' : 'El código expiró. Pide uno nuevo.');
+      const { agotado, error } = fallo(req, res, pendiente, vigente ? 'El código no es correcto.' : 'El código expiró. Pide uno nuevo.');
       return agotado ? res.status(401).render('index', { error, success: null }) : pagina(res, 401, pendiente, { error });
     }
     try {
-      pendiente.correo = null;
-      const destino = await completar(req, res, pendiente, 'Código por correo');
+      const metodo = pendiente.codigo.canal === 'telegram' ? 'Código por Telegram' : 'Código por correo';
+      pendiente.codigo = null;
+      const destino = await completar(req, res, pendiente, metodo);
       return res.redirect(303, destino || '/');
     } catch (error) {
       return next(error);
