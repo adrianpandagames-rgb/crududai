@@ -44,6 +44,16 @@ class CoverageAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('circular de 360°', caption)
         self.assertNotIn('±45', caption)
 
+    async def test_city_view_asks_for_the_zoomed_out_map(self):
+        import httpx
+        def handler(request):
+            self.assertEqual(request.url.params['vista'], 'ciudad')
+            self.assertEqual(request.url.params['azimuth'], '50.0000000000')
+            return httpx.Response(200, headers={'content-type': 'image/png'}, content=b'\x89PNG\r\n\x1a\nCITY')
+        async with httpx.AsyncClient(base_url='https://localhost/', transport=httpx.MockTransport(handler)) as client:
+            image = await coverage_image(client, coverage_parameters(['29', '-110', '50']), 123, view='ciudad')
+            self.assertTrue(image.endswith(b'CITY'))
+
     async def test_geocoding_sends_explicit_post_with_coordinates_and_identity(self):
         import httpx
         import json

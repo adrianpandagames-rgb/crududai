@@ -90,15 +90,28 @@ async function mapBackground([cx, cy], zoom, tileLoader) {
   return { cropped, cx, cy, left, top };
 }
 
-export async function generateAntennaMap({ lat, lng, azimuth = null, radius = 500 }, { tileLoader = loadTile } = {}) {
-  // Keep the entire radius inside a north-up viewport, including high latitudes.
+// Zoom and centre of the detailed single-antenna map: the entire radius inside a north-up view, at any latitude.
+function antennaView({ lat, lng, radius = 500 }) {
   const metresAtZoomZero = 40075016.686 * Math.cos(lat * Math.PI / 180) / 256;
   const zoom = Math.max(0, Math.min(18, Math.floor(Math.log2(metresAtZoomZero * (SIZE / 2 - 60) / radius))));
-  const { cropped, cx, cy, left, top } = await mapBackground(project(lat, lng, zoom), zoom, tileLoader);
+  const [cx, cy] = project(lat, lng, zoom);
+  return { zoom, cx, cy };
+}
+
+const antennaShape = ({ lat, lng, azimuth = null, radius = 500 }) => (azimuth === null ? [] : azimuth === 360
+  ? Array.from({ length: 120 }, (_, index) => destination(lat, lng, index * 3, radius))
+  : coverageSector(lat, lng, azimuth, radius));
+
+// vista: 'ciudad' returns the zoomed-out map that shows where the detailed one falls in the city.
+export async function generateAntennaMap({ lat, lng, azimuth = null, radius = 500, vista = null }, { tileLoader = loadTile } = {}) {
+  const view = antennaView({ lat, lng, radius });
+  if (vista === 'ciudad') {
+    return generateCityMap(view, { formas: [antennaShape({ lat, lng, azimuth, radius })], punto: [lat, lng] }, { tileLoader });
+  }
+  const { zoom } = view;
+  const { cropped, cx, cy, left, top } = await mapBackground([view.cx, view.cy], zoom, tileLoader);
   const world = 256 * 2 ** zoom;
-  const points = azimuth === null ? [] : azimuth === 360
-    ? Array.from({ length: 120 }, (_, index) => destination(lat, lng, index * 3, radius))
-    : coverageSector(lat, lng, azimuth, radius);
+  const points = antennaShape({ lat, lng, azimuth, radius });
   const path = points.map(([phi, lambda]) => {
     const [x, y] = project(phi, lambda, zoom);
     const dx = ((x - cx + world / 2) % world + world) % world - world / 2;
@@ -119,8 +132,7 @@ const TRI_ZONA = '#6e3fc4';
 
 // Every antenna's coverage, the common area and its centre, the azimuth point and the crossings, on one map
 // zoomed to fit them all.
-export async function generateTriangulationMap(antenas, resultado, { tileLoader = loadTile } = {}) {
-  const contornos = antenas.map(contorno);
+function triangulationView(contornos) {
   const puntos = contornos.flat();
   const lats = puntos.map(([lat]) => lat);
   const lngs = puntos.map(([, lng]) => lng);
@@ -135,7 +147,13 @@ export async function generateTriangulationMap(antenas, resultado, { tileLoader 
   }
   const [x1, y1] = project(north, west, zoom);
   const [x2, y2] = project(south, east, zoom);
-  const { cropped, left, top } = await mapBackground([(x1 + x2) / 2, (y1 + y2) / 2 + 14], zoom, tileLoader);
+  return { zoom, cx: (x1 + x2) / 2, cy: (y1 + y2) / 2 + 14 };
+}
+
+export async function generateTriangulationMap(antenas, resultado, { tileLoader = loadTile } = {}) {
+  const contornos = antenas.map(contorno);
+  const { zoom, cx, cy } = triangulationView(contornos);
+  const { cropped, left, top } = await mapBackground([cx, cy], zoom, tileLoader);
   const xy = ([lat, lng]) => {
     const [x, y] = project(lat, lng, zoom);
     return [x - left, y - top];
@@ -178,4 +196,50 @@ export async function generateTriangulationMap(antenas, resultado, { tileLoader 
     <text x="12" y="759" font-family="sans-serif" font-size="13" fill="#253746">© OpenStreetMap contributors · openstreetmap.org/copyright</text>
   </svg>`);
   return sharp(cropped).composite([{ input: overlay }]).png().toBuffer();
+}
+
+// The city around a detailed map: a few zoom levels out (at most zoom 12, about 20 km across), the shapes drawn
+// small and the detailed view framed in red, so the place can be told at a glance.
+export const CITY_ZOOM_OUT = 3;
+export const CITY_MAX_ZOOM = 12;
+export async function generateCityMap({ zoom, cx, cy }, { formas = [], zona = null, punto = null }, { tileLoader = loadTile } = {}) {
+  const cityZoom = Math.max(0, Math.min(CITY_MAX_ZOOM, zoom - CITY_ZOOM_OUT));
+  const scale = 2 ** (zoom - cityZoom);
+  const centre = [cx / scale, cy / scale];
+  const { cropped, left, top } = await mapBackground(centre, cityZoom, tileLoader);
+  const xy = ([lat, lng]) => {
+    const [x, y] = project(lat, lng, cityZoom);
+    return [x - left, y - top];
+  };
+  const ruta = (lista) => lista.map((p) => xy(p).map((v) => v.toFixed(1)).join(',')).join(' ');
+  const capas = formas.filter((forma) => forma.length > 2)
+    .map((forma) => `<polygon points="${ruta(forma)}" fill="#087cf0" fill-opacity="0.3" stroke="#087cf0" stroke-width="1.5"/>`);
+  if (zona) capas.push(`<polygon points="${ruta(zona)}" fill="${TRI_ZONA}" fill-opacity="0.6" stroke="${TRI_ZONA}" stroke-width="1.5"/>`);
+  // The detailed map's frame; when it would be too small to see, a ring marks the place instead.
+  const lado = SIZE / scale;
+  const [fx, fy] = [centre[0] - left, centre[1] - top];
+  capas.push(lado >= 28
+    ? `<rect x="${(fx - lado / 2).toFixed(1)}" y="${(fy - lado / 2).toFixed(1)}" width="${lado.toFixed(1)}" height="${lado.toFixed(1)}" fill="none" stroke="#d62728" stroke-width="3"/>`
+    : `<circle cx="${fx.toFixed(1)}" cy="${fy.toFixed(1)}" r="22" fill="none" stroke="#d62728" stroke-width="3"/>`);
+  if (punto) {
+    const [x, y] = xy(punto);
+    capas.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="7" fill="#d62728" stroke="white" stroke-width="2.5"/>`);
+  }
+  const overlay = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}">
+    ${capas.join('')}
+    <rect x="0" y="740" width="768" height="28" fill="white" fill-opacity="0.9"/>
+    <text x="12" y="759" font-family="sans-serif" font-size="13" fill="#253746">© OpenStreetMap contributors · openstreetmap.org/copyright</text>
+  </svg>`);
+  return sharp(cropped).composite([{ input: overlay }]).png().toBuffer();
+}
+
+// Both triangulation maps. Either can fail on its own (no tiles); the other is still sent.
+export async function renderTriangulation(antenas, resultado, { tileLoader = loadTile } = {}) {
+  const contornos = antenas.map(contorno);
+  const view = triangulationView(contornos);
+  const punto = resultado.centro || (resultado.puntoAzimuts ? [resultado.puntoAzimuts.lat, resultado.puntoAzimuts.lng] : null);
+  // One after the other, so OpenStreetMap never gets more than one map's tile batch at a time.
+  const detalle = await generateTriangulationMap(antenas, resultado, { tileLoader }).catch(() => null);
+  const ciudad = await generateCityMap(view, { formas: contornos, zona: resultado.zona, punto }, { tileLoader }).catch(() => null);
+  return { detalle, ciudad };
 }

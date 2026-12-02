@@ -1,7 +1,7 @@
 import express from 'express';
 import crypto from 'node:crypto';
 import { parseSearchCoordinates } from './coordinateSearch.js';
-import { generateAntennaMap, generateTriangulationMap, validateAntennaMap } from './antenaMapService.js';
+import { generateAntennaMap, renderTriangulation, validateAntennaMap } from './antenaMapService.js';
 import { resumenTriangulacion, validarTriangulacion } from './triangulacionService.js';
 import { createCoverageGeocoder } from './telegramGeocodingService.js';
 import { buildAuditDetails } from './auditDetails.js';
@@ -71,7 +71,7 @@ export function buildTelegramQuery(command, term, page) {
   return { sql, params: command === 'linea' ? params : [...params, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE] };
 }
 
-export function createTelegramApiRouter(pool, config = process.env, mapRenderer = generateAntennaMap, geocodingLookup = createCoverageGeocoder(pool), maigretSearches = null, spiderfootSearches = null, triangulationRenderer = generateTriangulationMap) {
+export function createTelegramApiRouter(pool, config = process.env, mapRenderer = generateAntennaMap, geocodingLookup = createCoverageGeocoder(pool), maigretSearches = null, spiderfootSearches = null, triangulationRenderer = renderTriangulation) {
   const router = express.Router();
   router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
@@ -149,6 +149,9 @@ export function createTelegramApiRouter(pool, config = process.env, mapRenderer 
     let parameters;
     try { parameters = validateAntennaMap(req.query); }
     catch (error) { return res.status(400).json({ error: error.message }); }
+    // vista=ciudad: the zoomed-out map of the same antenna, to place it in the city.
+    if (req.query.vista !== undefined && req.query.vista !== 'ciudad') return res.status(400).json({ error: 'Vista inválida.' });
+    if (req.query.vista === 'ciudad') parameters.vista = 'ciudad';
     if (rendering) return res.status(429).json({ error: 'Hay un mapa en proceso. Intenta nuevamente en unos segundos.' });
     rendering = true;
     try {
@@ -159,7 +162,7 @@ export function createTelegramApiRouter(pool, config = process.env, mapRenderer 
     } finally { rendering = false; }
   });
   // The antennas come typed by hand in the chat; nothing is stored, only the audit entry of the request.
-  // The answer carries the summary and the map as base64 PNG, so the bot gets both in one call.
+  // The answer carries the summary and both maps (detail and city) as base64 PNG, so the bot gets all in one call.
   router.post('/triangulacion', express.json({ limit: '8kb' }), async (req, res) => {
     let antenas;
     try { antenas = validarTriangulacion(req.body); }
@@ -167,11 +170,12 @@ export function createTelegramApiRouter(pool, config = process.env, mapRenderer 
     const { resultado, resumen } = resumenTriangulacion(antenas);
     if (rendering) return res.status(429).json({ error: 'Hay un mapa en proceso. Intenta nuevamente en unos segundos.' });
     rendering = true;
+    const base64 = (image) => (image ? image.toString('base64') : null);
     try {
-      const image = await triangulationRenderer(antenas, resultado);
-      return res.json({ ...resumen, imagen: image.toString('base64') });
+      const { detalle, ciudad } = await triangulationRenderer(antenas, resultado);
+      return res.json({ ...resumen, imagen: base64(detalle), imagenCiudad: base64(ciudad) });
     } catch {
-      return res.json({ ...resumen, imagen: null });
+      return res.json({ ...resumen, imagen: null, imagenCiudad: null });
     } finally { rendering = false; }
   });
   const requireMaigret = async (req, res, next) => {

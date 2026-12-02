@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import express from 'express';
-import { generateTriangulationMap } from '../src/antenaMapService.js';
+import { generateAntennaMap, generateTriangulationMap, renderTriangulation } from '../src/antenaMapService.js';
 import { createTelegramApiRouter } from '../src/telegramApiRouter.js';
 import { resumenTriangulacion, validarTriangulacion } from '../src/triangulacionService.js';
 import { destination } from '../public/js/planeacion-geometry.js';
@@ -64,7 +64,7 @@ test('the triangulation API needs a linked user, answers the summary with the ma
     if (falla) throw new Error('tiles down');
     assert.equal(lista.length, 3);
     assert.ok(resultado.zona);
-    return Buffer.from('PNG test');
+    return { detalle: Buffer.from('PNG test'), ciudad: Buffer.from('PNG ciudad') };
   }));
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
@@ -78,9 +78,64 @@ test('the triangulation API needs a linked user, answers the summary with the ma
   assert.match((await malo.json()).error, /de 2 a 10/);
   const ok = await (await enviar({ antenas })).json();
   assert.equal(Buffer.from(ok.imagen, 'base64').toString(), 'PNG test');
+  assert.equal(Buffer.from(ok.imagenCiudad, 'base64').toString(), 'PNG ciudad');
   assert.ok(ok.zona && ok.puntoAzimuts && ok.cruces.length === 3);
   falla = true;
   const sinMapa = await (await enviar({ antenas })).json();
   assert.equal(sinMapa.imagen, null);
+  assert.equal(sinMapa.imagenCiudad, null);
   assert.ok(sinMapa.zona);
+});
+
+test('the city map zooms out from the detailed one and still renders when the detail fails', async () => {
+  const tile = await sharp({ create: { width: 256, height: 256, channels: 3, background: '#eeeeee' } }).png().toBuffer();
+  const zooms = [];
+  const { resultado } = resumenTriangulacion(antenas);
+  const { detalle, ciudad } = await renderTriangulation(antenas, resultado, { tileLoader: async (z) => { zooms.push(z); return tile; } });
+  assert.equal((await sharp(detalle).metadata()).width, 768);
+  assert.equal((await sharp(ciudad).metadata()).width, 768);
+  const [detalleZoom, ciudadZoom] = [Math.max(...zooms), Math.min(...zooms)];
+  assert.equal(ciudadZoom, Math.min(12, detalleZoom - 3), 'three levels out, at most zoom 12');
+  // The red frame of the detailed view sits at the centre of the city map.
+  const { data, info } = await sharp(ciudad).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const rojos = [];
+  for (let i = 0; i < data.length; i += info.channels) if (data[i] > 180 && data[i + 1] < 90 && data[i + 2] < 90) rojos.push(i / info.channels);
+  assert.ok(rojos.length > 50);
+
+  let llamadas = 0;
+  const parcial = await renderTriangulation(antenas, resultado, { tileLoader: async (z) => {
+    llamadas += 1;
+    if (z === detalleZoom) throw new Error('tile down');
+    return tile;
+  } });
+  assert.equal(parcial.detalle, null);
+  assert.ok(parcial.ciudad);
+  assert.ok(llamadas > 0);
+});
+
+test('the coverage city view is a zoomed-out map of the same antenna, and other views are refused', async (t) => {
+  const tile = await sharp({ create: { width: 256, height: 256, channels: 3, background: '#eeeeee' } }).png().toBuffer();
+  const zooms = [];
+  const loader = async (z) => { zooms.push(z); return tile; };
+  await generateAntennaMap({ lat: 29.0729, lng: -110.9559, azimuth: 50, radius: 500 }, { tileLoader: loader });
+  const detalle = zooms[0];
+  zooms.length = 0;
+  const ciudad = await generateAntennaMap({ lat: 29.0729, lng: -110.9559, azimuth: 50, radius: 500, vista: 'ciudad' }, { tileLoader: loader });
+  assert.equal((await sharp(ciudad).metadata()).width, 768);
+  assert.ok(zooms.every((z) => z === Math.min(12, detalle - 3)));
+
+  const config = telegramTestConfig('x'.repeat(32));
+  const vistas = [];
+  const app = express();
+  const pool = withLinkedTelegramUsers({ query: () => { throw new Error('Unexpected DB query'); } }, config, ['123']);
+  app.use('/api/bot', createTelegramApiRouter(pool, config, async (params) => { vistas.push(params.vista ?? null); return Buffer.from('PNG'); }));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${server.address().port}/api/bot/cobertura?lat=29&lng=-110&azimuth=50`;
+  const headers = { Authorization: `Bearer ${config.TELEGRAM_API_TOKEN}`, 'X-Telegram-User-Id': '123' };
+  assert.equal((await fetch(base, { headers })).status, 200);
+  assert.equal((await fetch(`${base}&vista=ciudad`, { headers })).status, 200);
+  assert.equal((await fetch(`${base}&vista=pais`, { headers })).status, 400);
+  assert.deepEqual(vistas, [null, 'ciudad']);
 });

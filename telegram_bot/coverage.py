@@ -91,8 +91,13 @@ def coverage_parameters(args):
     return parameters
 
 
-async def coverage_image(client, parameters, user_id):
-    response = await api_get(client, 'api/bot/cobertura', params=parameters,
+CITY_CAPTION = 'Vista de la ciudad: el recuadro rojo es el área del mapa detallado.'
+
+
+async def coverage_image(client, parameters, user_id, view=None):
+    """The detailed map, or with view='ciudad' the zoomed-out one that places it in the city."""
+    params = {**parameters, 'vista': view} if view else parameters
+    response = await api_get(client, 'api/bot/cobertura', params=params,
                                 headers={'X-Telegram-User-Id': str(user_id)}, timeout=60)
     response.raise_for_status()
     image = response.content
@@ -113,13 +118,24 @@ async def coverage_geocoding(client, parameters, user_id):
     return data
 
 
-async def send_coverage(message, image, parameters):
-    photo = BytesIO(image)
-    photo.name = 'cobertura-antena.png'
+async def send_photos(message, detail, city, caption, name):
+    """The detailed map with the caption, and the city map beside it in one album when there is one."""
+    from telegram import InputMediaPhoto
+    if city is None:
+        photo = BytesIO(detail)
+        photo.name = f'{name}.png'
+        await message.reply_photo(photo=photo, caption=caption, protect_content=False)
+        return
+    first, second = BytesIO(detail), BytesIO(city)
+    first.name, second.name = f'{name}.png', f'{name}-ciudad.png'
+    await message.reply_media_group(media=[InputMediaPhoto(first, caption=caption), InputMediaPhoto(second, caption=CITY_CAPTION)],
+                                    protect_content=False)
+
+
+async def send_coverage(message, image, parameters, city=None):
     details = (f"Azimut: {float(parameters['azimuth']):g}° · Alcance: {float(parameters['radius']):g} m\n"
                'Sector de ±45°. Cobertura ilustrativa.') if 'azimuth' in parameters else 'Sin azimut: se muestra únicamente la ubicación de la antena.'
     if float(parameters.get('azimuth', -1)) == 360:
         details = f"Sin dirección de azimut · Alcance: {float(parameters['radius']):g} m\nCobertura circular de 360°. Cobertura ilustrativa."
-    await message.reply_photo(photo=photo, caption=(
-        f"Antena: {float(parameters['lat']):g}, {float(parameters['lng']):g}\n"
-        + details), protect_content=False)
+    caption = f"Antena: {float(parameters['lat']):g}, {float(parameters['lng']):g}\n" + details
+    await send_photos(message, image, city, caption, 'cobertura-antena')

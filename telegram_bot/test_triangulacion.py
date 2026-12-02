@@ -74,9 +74,11 @@ SUMMARY = {
 
 class ApiTests(unittest.TestCase):
     def test_sends_the_antennas_and_reads_the_map(self):
-        client = Client({**SUMMARY, 'imagen': base64.b64encode(PNG).decode()})
-        data, image = asyncio.run(triangulate(client, parse_antennas(LIST), 42))
+        city_png = PNG + b'city'
+        client = Client({**SUMMARY, 'imagen': base64.b64encode(PNG).decode(), 'imagenCiudad': base64.b64encode(city_png).decode()})
+        data, image, city = asyncio.run(triangulate(client, parse_antennas(LIST), 42))
         self.assertEqual(image, PNG)
+        self.assertEqual(city, city_png)
         path, kwargs = client.calls[0]
         self.assertEqual(path, 'api/bot/triangulacion')
         self.assertEqual(kwargs['headers'], {'X-Telegram-User-Id': '42'})
@@ -84,8 +86,9 @@ class ApiTests(unittest.TestCase):
 
     def test_a_missing_or_bad_image_still_gives_the_summary(self):
         for imagen in (None, base64.b64encode(b'not a png').decode()):
-            data, image = asyncio.run(triangulate(Client({**SUMMARY, 'imagen': imagen}), parse_antennas(LIST), 1))
+            data, image, city = asyncio.run(triangulate(Client({**SUMMARY, 'imagen': imagen}), parse_antennas(LIST), 1))
             self.assertIsNone(image)
+            self.assertIsNone(city)
             self.assertEqual(data['antenas'], 3)
 
 
@@ -107,3 +110,19 @@ class SummaryTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SendPhotosTests(unittest.IsolatedAsyncioTestCase):
+    async def test_two_maps_go_as_one_album_and_one_map_alone(self):
+        from unittest.mock import AsyncMock
+        from .coverage import CITY_CAPTION, send_photos
+        message = AsyncMock()
+        await send_photos(message, PNG, PNG + b'city', 'Detalle', 'triangulacion')
+        media = message.reply_media_group.call_args.kwargs['media']
+        self.assertEqual([m.caption for m in media], ['Detalle', CITY_CAPTION])
+        self.assertFalse(message.reply_media_group.call_args.kwargs['protect_content'])
+        message.reply_photo.assert_not_called()
+        alone = AsyncMock()
+        await send_photos(alone, PNG, None, 'Detalle', 'triangulacion')
+        self.assertEqual(alone.reply_photo.call_args.kwargs['caption'], 'Detalle')
+        alone.reply_media_group.assert_not_called()

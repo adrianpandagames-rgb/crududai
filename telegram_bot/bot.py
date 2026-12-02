@@ -1,7 +1,6 @@
 import logging
 import os
 import time
-from io import BytesIO
 from pathlib import Path
 
 from .api import (create_client, maigret_report, maigret_status, rejected_reason, search_api, spiderfoot_csv,
@@ -10,7 +9,7 @@ from .line_results import send_line_results
 from .errors import api_error_details
 from .command_aliases import line_alias_handler
 from .core import PAGE_SIZE, can_query, format_row, query_for
-from .coverage import coverage_parameters, coverage_image, send_coverage, coverage_geocoding
+from .coverage import coverage_parameters, coverage_image, send_coverage, send_photos, coverage_geocoding
 from .maigret import MODES as MAIGRET_MODES, follow_search, maigret_arguments
 from .spiderfoot import MODES as SPIDERFOOT_MODES, follow_spiderfoot, spiderfoot_arguments
 from .triangulacion import command_text, format_summary, parse_antennas, triangulate
@@ -245,8 +244,14 @@ def main():
                 await update.effective_message.reply_text(f'Más registros: /antena {term} --pagina 2')
             stage = 'descarga_imagen_node'
             image = await coverage_image(api_client, parameters, user_id)
+            # The city map only adds context: without it the detailed map is still sent.
+            try:
+                city = await coverage_image(api_client, parameters, user_id, view='ciudad')
+            except Exception as error:
+                logger.error('Mapa de ciudad fallido: usuario=%s codigo=%s', user_id, api_error_details(error)[0])
+                city = None
             stage = 'envio_imagen_telegram'
-            await send_coverage(update.effective_message, image, parameters)
+            await send_coverage(update.effective_message, image, parameters, city)
         except Exception as error:
             code, message = api_error_details(error)
             logger.error('Mapa fallido: usuario=%s etapa=%s codigo=%s', user_id, stage, code)
@@ -273,18 +278,16 @@ def main():
         last_query[user_id] = now
         await update.effective_message.reply_text(f'Calculando la triangulación de {len(antennas)} antenas…')
         try:
-            data, image = await triangulate(api_client, antennas, user_id)
+            data, image, city = await triangulate(api_client, antennas, user_id)
         except Exception as error:
             code, message = api_error_details(error)
             logger.error('Triangulación fallida: usuario=%s codigo=%s', user_id, code)
             await update.effective_message.reply_text(rejected_reason(error) or message)
             return
-        if image:
-            photo = BytesIO(image)
-            photo.name = 'triangulacion.png'
-            await update.effective_message.reply_photo(photo=photo, caption=(
-                f"Triangulación de {data['antenas']} antenas. Morado: zona común y su centro; "
-                'rombo negro: punto por azimuts; amarillo: cruces de azimut.'), protect_content=False)
+        if image or city:
+            caption = (f"Triangulación de {data['antenas']} antenas. Morado: zona común y su centro; "
+                       'rombo negro: punto por azimuts; amarillo: cruces de azimut.')
+            await send_photos(update.effective_message, image or city, city if image else None, caption, 'triangulacion')
         else:
             await update.effective_message.reply_text('No se pudo dibujar el mapa de fondo; van los resultados.')
         await update.effective_message.reply_text(format_summary(data), protect_content=True,

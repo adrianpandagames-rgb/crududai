@@ -72,12 +72,15 @@ async def triangulate(client, antennas, user_id):
     data = response.json()
     if not isinstance(data, dict) or not isinstance(data.get('cruces'), list) or not isinstance(data.get('antenas'), int):
         raise ValueError('Respuesta de API inválida.')
-    image = None
-    if isinstance(data.get('imagen'), str):
-        image = base64.b64decode(data['imagen'], validate=True)
-        if not image.startswith(b'\x89PNG\r\n\x1a\n'):
-            image = None
-    return data, image
+    return data, _png(data.get('imagen')), _png(data.get('imagenCiudad'))
+
+
+def _png(value):
+    """A base64 PNG from the API, or None when it is missing or is not a PNG."""
+    if not isinstance(value, str):
+        return None
+    image = base64.b64decode(value, validate=True)
+    return image if image.startswith(b'\x89PNG\r\n\x1a\n') else None
 
 
 def _distance(metres):
