@@ -1,6 +1,7 @@
 import logging
 import os
 import time
+from io import BytesIO
 from pathlib import Path
 
 from .api import (create_client, maigret_report, maigret_status, rejected_reason, search_api, spiderfoot_csv,
@@ -12,6 +13,7 @@ from .core import PAGE_SIZE, can_query, format_row, query_for
 from .coverage import coverage_parameters, coverage_image, send_coverage, coverage_geocoding
 from .maigret import MODES as MAIGRET_MODES, follow_search, maigret_arguments
 from .spiderfoot import MODES as SPIDERFOOT_MODES, follow_spiderfoot, spiderfoot_arguments
+from .triangulacion import command_text, format_summary, parse_antennas, triangulate
 from .prompts import BUTTONS, CANCEL, COVERAGE_STEPS, SINGLE_VALUE, Prompts
 
 MAX_ACTIVE_MAIGRET_PER_USER = 2
@@ -38,6 +40,7 @@ HELP = ('Consultas disponibles:\n'
         '/maigret guero_hmo --normal — buscar en 500 sitios (tarda más)\n'
         '/spiderfoot ejemplo.com — OSINT con SpiderFoot: dominio, IP, red, ASN, correo, +52 teléfono, @usuario, nombre o bitcoin\n'
         '/spiderfoot usuario juan.perez — indicar el tipo; --normal busca hasta 1 hora\n'
+        '/triangulacion — zona probable entre 2 y 10 antenas, una por línea: latitud, longitud, azimut, alcance, apertura\n'
         '/miid — ver tu ID de Telegram')
 logger = logging.getLogger(__name__)
 
@@ -249,6 +252,44 @@ def main():
             logger.error('Mapa fallido: usuario=%s etapa=%s codigo=%s', user_id, stage, code)
             await update.effective_message.reply_text(message)
 
+    async def triangulation_command(update, context, args=None):
+        if not await authorized(update):
+            return
+        # The antennas come one per line, so the text is read whole instead of context.args.
+        text = args if isinstance(args, str) else command_text(update.effective_message.text)
+        if not text.strip():
+            await start_prompt(update, 'triangulacion')
+            return
+        try:
+            antennas = parse_antennas(text)
+        except ValueError as error:
+            await update.effective_message.reply_text(str(error))
+            return
+        user_id = update.effective_user.id
+        now = time.monotonic()
+        if now - last_query.get(user_id, float('-inf')) < 2:
+            await update.effective_message.reply_text('Espera dos segundos entre consultas.')
+            return
+        last_query[user_id] = now
+        await update.effective_message.reply_text(f'Calculando la triangulación de {len(antennas)} antenas…')
+        try:
+            data, image = await triangulate(api_client, antennas, user_id)
+        except Exception as error:
+            code, message = api_error_details(error)
+            logger.error('Triangulación fallida: usuario=%s codigo=%s', user_id, code)
+            await update.effective_message.reply_text(rejected_reason(error) or message)
+            return
+        if image:
+            photo = BytesIO(image)
+            photo.name = 'triangulacion.png'
+            await update.effective_message.reply_photo(photo=photo, caption=(
+                f"Triangulación de {data['antenas']} antenas. Morado: zona común y su centro; "
+                'rombo negro: punto por azimuts; amarillo: cruces de azimut.'), protect_content=False)
+        else:
+            await update.effective_message.reply_text('No se pudo dibujar el mapa de fondo; van los resultados.')
+        await update.effective_message.reply_text(format_summary(data), protect_content=True,
+                                                  link_preview_options=LinkPreviewOptions(is_disabled=True))
+
     active_maigret = {}
 
     async def maigret_command(update, context, args=None):
@@ -371,6 +412,7 @@ def main():
             BotCommand('cobertura', 'Mapa de cobertura: coordenadas, azimut y alcance'),
             BotCommand('maigret', 'Buscar un nombre de usuario en sitios públicos'),
             BotCommand('spiderfoot', 'OSINT de dominio, IP, correo, teléfono, usuario o nombre'),
+            BotCommand('triangulacion', 'Zona probable entre varias antenas'),
             BotCommand('ayuda', 'Ver comandos y ejemplos'),
             BotCommand('miid', 'Ver tu ID de Telegram'),
             BotCommand('cancelar', 'Salir de la pregunta pendiente'),
@@ -403,8 +445,9 @@ def main():
     application.add_handler(CommandHandler('cobertura', coverage_command))
     application.add_handler(CommandHandler('maigret', maigret_command))
     application.add_handler(CommandHandler('spiderfoot', spiderfoot_command))
+    application.add_handler(CommandHandler('triangulacion', triangulation_command))
     handlers = {command: search_handler(command) for command in ('linea', 'imei', 'antena')}
-    handlers.update(maigret=maigret_command, spiderfoot=spiderfoot_command)
+    handlers.update(maigret=maigret_command, spiderfoot=spiderfoot_command, triangulacion=triangulation_command)
     for command in ('linea', 'imei', 'antena'):
         application.add_handler(CommandHandler(command, handlers[command]))
     application.add_handler(line_alias_handler(handlers['linea']))

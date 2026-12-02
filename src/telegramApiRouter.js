@@ -1,7 +1,8 @@
 import express from 'express';
 import crypto from 'node:crypto';
 import { parseSearchCoordinates } from './coordinateSearch.js';
-import { generateAntennaMap, validateAntennaMap } from './antenaMapService.js';
+import { generateAntennaMap, generateTriangulationMap, validateAntennaMap } from './antenaMapService.js';
+import { resumenTriangulacion, validarTriangulacion } from './triangulacionService.js';
 import { createCoverageGeocoder } from './telegramGeocodingService.js';
 import { buildAuditDetails } from './auditDetails.js';
 import { telegramIdHash } from './telegramIdCrypto.js';
@@ -70,7 +71,7 @@ export function buildTelegramQuery(command, term, page) {
   return { sql, params: command === 'linea' ? params : [...params, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE] };
 }
 
-export function createTelegramApiRouter(pool, config = process.env, mapRenderer = generateAntennaMap, geocodingLookup = createCoverageGeocoder(pool), maigretSearches = null, spiderfootSearches = null) {
+export function createTelegramApiRouter(pool, config = process.env, mapRenderer = generateAntennaMap, geocodingLookup = createCoverageGeocoder(pool), maigretSearches = null, spiderfootSearches = null, triangulationRenderer = generateTriangulationMap) {
   const router = express.Router();
   router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
@@ -155,6 +156,22 @@ export function createTelegramApiRouter(pool, config = process.env, mapRenderer 
       return res.type('png').send(image);
     } catch {
       return res.status(503).json({ error: 'No fue posible cargar el mapa de fondo. Intenta nuevamente más tarde.' });
+    } finally { rendering = false; }
+  });
+  // The antennas come typed by hand in the chat; nothing is stored, only the audit entry of the request.
+  // The answer carries the summary and the map as base64 PNG, so the bot gets both in one call.
+  router.post('/triangulacion', express.json({ limit: '8kb' }), async (req, res) => {
+    let antenas;
+    try { antenas = validarTriangulacion(req.body); }
+    catch (error) { return res.status(400).json({ error: error.message }); }
+    const { resultado, resumen } = resumenTriangulacion(antenas);
+    if (rendering) return res.status(429).json({ error: 'Hay un mapa en proceso. Intenta nuevamente en unos segundos.' });
+    rendering = true;
+    try {
+      const image = await triangulationRenderer(antenas, resultado);
+      return res.json({ ...resumen, imagen: image.toString('base64') });
+    } catch {
+      return res.json({ ...resumen, imagen: null });
     } finally { rendering = false; }
   });
   const requireMaigret = async (req, res, next) => {

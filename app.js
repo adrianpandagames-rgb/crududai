@@ -20,9 +20,8 @@ import { consultarAuditoria, exportarAuditoriaCsv, AUDIT_EXPORT_LIMIT } from './
 import { buildSessionCookieOptions, isSessionExpired, SESSION_TIMEOUT_MS } from './src/sessionUtils.js';
 import { startImeiMetadataDailyJob } from './src/imeiMetadataService.js';
 import { hashPassword, verifyPassword } from './src/passwordUtils.js';
-import { sanitizeAuditData } from './src/auditDetails.js';
+import { auditLogRow } from './src/auditLogRow.js';
 import { auditActivity } from './src/auditMiddleware.js';
-import { MAX_CAMBIOS, MAX_REGISTRO } from './src/auditCambios.js';
 import { requireSameOrigin } from './src/requestSecurity.js';
 import { createTelegramApiRouter } from './src/telegramApiRouter.js';
 import { decryptTelegramId, encryptTelegramId, telegramIdHash } from './src/telegramIdCrypto.js';
@@ -93,12 +92,13 @@ const MAX_EMAIL_LENGTH = 254;
 setInterval(() => loginRateLimiter.prune(), LOGIN_WINDOW_MS).unref();
 
 // registro names the record the action touched; cambios holds its values before and after, as plain text.
-const writeAuditLog = ({ userId = null, userEmail = '', action, requestPath, statusCode, ipAddress, registro = null, cambios = null, details = null }) => {
+const writeAuditLog = (entry) => {
+  const { valores, faltantes } = auditLogRow(entry);
+  if (faltantes.length) console.warn(`Audit log without ${faltantes.join(', ')}: ${entry.action} ${entry.requestPath}`);
   pool.execute(
     `INSERT INTO audit_logs (user_id, user_email, method, request_path, status_code, registro, cambios, ip_address, details)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [userId, userEmail, action, requestPath, statusCode, registro ? String(registro).slice(0, MAX_REGISTRO) : null,
-      cambios ? String(cambios).slice(0, MAX_CAMBIOS) : null, ipAddress, details === null ? null : JSON.stringify(sanitizeAuditData(details))],
+    valores,
   ).catch((error) => console.error('Unable to write audit log:', error.message));
 };
 

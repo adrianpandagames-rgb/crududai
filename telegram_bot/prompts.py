@@ -4,6 +4,7 @@ from .core import query_for
 from .coverage import coverage_azimuth, coverage_coordinates, coverage_parameters, coverage_radius
 from .maigret import maigret_arguments
 from .spiderfoot import spiderfoot_arguments
+from .triangulacion import PLACEHOLDER as TRIANGULATION_PLACEHOLDER, parse_antennas
 
 # An unanswered question expires so a later, unrelated message is not read as its answer.
 PROMPT_TTL_SECONDS = 10 * 60
@@ -21,6 +22,10 @@ SINGLE_VALUE = {
                 'guero_hmo', maigret_arguments),
     'spiderfoot': ('Escribe el objetivo: dominio, IP, correo, +52 teléfono, @usuario o nombre. '
                    'Añade --normal para la búsqueda de hasta 1 hora.', 'ejemplo.com', spiderfoot_arguments),
+    # Its answer keeps its line breaks: one antenna per line.
+    'triangulacion': ('Escribe las antenas, una por línea: latitud, longitud, azimut, alcance_m, apertura°. '
+                      'Azimut, alcance y apertura son opcionales; usa - si no hay azimut. De 2 a 10 antenas.',
+                      TRIANGULATION_PLACEHOLDER, parse_antennas),
 }
 
 COVERAGE_STEPS = {
@@ -70,6 +75,10 @@ class Prompts:
         if state is None:
             return None
         command, step = state['command'], state['step']
+        if command == 'triangulacion':
+            parse_antennas(text)
+            self.clear(user_id)
+            return ('run', command, text)
         if command != 'cobertura':
             args = (text or '').split()
             SINGLE_VALUE[command][2](args)
