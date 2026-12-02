@@ -1,0 +1,11 @@
+.tri-marcador { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border: 2px solid #fff; border-radius: 50%; color: #fff; font: 700 12px/1 system-ui, sans-serif; box-shadow: 0 1px 5px rgba(0, 0, 0, .45); }
+.tri-marcador.is-centro { font-size: 15px; }
+.tri-marcador.is-rombo { width: 18px; height: 18px; margin: 4px; border-radius: 2px; transform: rotate(45deg); background: #111; }
+.tri-punto { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 50%; vertical-align: 0; }
+.tri-tabla { max-height: 320px; }
+.tri-tabla td { white-space: nowrap; }
+.tri-num { width: 90px; }
+.tri-bloque { border: 1px solid #d5e1ec; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; background: #f7faff; }
+.tri-aviso { border-color: #f0c36d; background: #fff8e6; }
+html[data-theme="dark"] .tri-bloque { background: #1f2937; border-color: #374151; }
+html[data-theme="dark"] .tri-aviso { background: #3a2f14; border-color: #7a5d1c; }

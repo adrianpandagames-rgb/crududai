@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <%- include('../includes/head') %>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+  <link rel="stylesheet" href="/public/css/planeacion-geografica.css?v=15" />
+  <link rel="stylesheet" href="/public/css/triangulacion.css?v=1" />
+</head>
+<body>
+  <%- include('../includes/header') %>
+  <main class="container-fluid page-offset planning-page">
+    <h2 class="text-center title mt-5 mb-4">Triangulación de antenas<hr /></h2>
+    <div id="triStatus" class="alert alert-info" role="status" aria-live="polite">Agrega al menos dos antenas con su coordenada, azimut y alcance para calcular la zona probable.</div>
+    <div class="planning-workspace has-records">
+      <section class="card p-3 planning-map-panel" aria-label="Mapa de triangulación">
+        <form id="triForm" class="row g-2 align-items-end mb-2" novalidate>
+          <div class="col-md-4">
+            <label for="triCoord" class="form-label">Coordenada de la antena</label>
+            <input id="triCoord" type="text" class="form-control" required autocomplete="off"
+              placeholder="29.0729, -110.9559 o 29°4'22.4&quot;N 110°57'21.2&quot;W" />
+          </div>
+          <div class="col-6 col-md-2">
+            <label for="triAzimut" class="form-label">Azimut (°)</label>
+            <input id="triAzimut" type="number" class="form-control" min="0" max="360" step="any" placeholder="Vacío = sin dirección" />
+          </div>
+          <div class="col-6 col-md-2">
+            <label for="triAlcance" class="form-label">Alcance (m)</label>
+            <input id="triAlcance" type="number" class="form-control" min="1" max="100000" step="1" value="1000" required />
+          </div>
+          <div class="col-6 col-md-2">
+            <label for="triApertura" class="form-label">Apertura</label>
+            <select id="triApertura" class="form-select">
+              <option value="60">60°</option>
+              <option value="65">65°</option>
+              <option value="90" selected>90°</option>
+              <option value="120">120°</option>
+              <option value="180">180°</option>
+            </select>
+          </div>
+          <div class="col-6 col-md-2">
+            <button id="triAgregar" class="btn btn-primary w-100" type="submit">Agregar antena</button>
+          </div>
+          <div class="col-md-6">
+            <label for="triNombre" class="form-label small mb-1">Nombre o referencia (opcional)</label>
+            <input id="triNombre" type="text" class="form-control form-control-sm" maxlength="80" autocomplete="off" placeholder="Ej. sitio, celda o registro" />
+          </div>
+          <p class="small text-muted col-md-6 mb-0">También puedes hacer clic en el mapa para tomar la coordenada.</p>
+        </form>
+        <details class="mb-2">
+          <summary class="small">Pegar varias antenas</summary>
+          <div class="mt-2">
+            <label for="triLista" class="form-label small">Una antena por línea: latitud, longitud, azimut, alcance (m), apertura (°). Azimut, alcance y apertura son opcionales; usa “-” para dejar el azimut vacío.</label>
+            <textarea id="triLista" class="form-control form-control-sm font-monospace" rows="4" placeholder="29.0700, -110.9500, 0, 2000, 90&#10;29.0800, -110.9650, 90, 2000&#10;29.0900, -110.9400, -, 1500"></textarea>
+            <button id="triPegar" class="btn btn-sm btn-outline-primary mt-2" type="button">Agregar lista</button>
+          </div>
+        </details>
+        <div class="d-flex flex-wrap gap-2 mb-2">
+          <button id="triVer" class="btn btn-sm btn-outline-primary" type="button" disabled>Ver todo</button>
+          <div class="form-check form-switch ms-2 mb-0 align-self-center">
+            <input id="triLineas" class="form-check-input" type="checkbox" role="switch" checked />
+            <label for="triLineas" class="form-check-label small">Líneas de azimut</label>
+          </div>
+          <div class="form-check form-switch ms-2 mb-0 align-self-center">
+            <input id="triCruces" class="form-check-input" type="checkbox" role="switch" checked />
+            <label for="triCruces" class="form-check-label small">Cruces de azimut</label>
+          </div>
+        </div>
+        <div id="planningMap" aria-label="Mapa con las coberturas de las antenas y la zona común"></div>
+        <p class="small text-muted mt-2 mb-0">Cada antena cubre su apertura centrada en el azimut hasta su alcance; sin azimut, un círculo. La <strong>zona común</strong> (morado) es donde se traslapan todas las coberturas; su centro es la ubicación estimada. El <strong>punto por azimuts</strong> (rombo) es el lugar más cercano a todas las líneas de azimut a la vez. Cobertura ilustrativa. Los datos no se guardan ni se envían al servidor: se pierden al recargar la página.</p>
+      </section>
+      <section class="card p-3 planning-data-panel">
+        <h3 class="h6">Antenas</h3>
+        <div class="table-responsive tri-tabla">
+          <table class="table table-sm align-middle mb-2">
+            <thead><tr><th>#</th><th>Antena</th><th>Azimut (°)</th><th>Alcance (m)</th><th>Apertura</th><th></th></tr></thead>
+            <tbody id="triAntenas"><tr><td colspan="6" class="text-center text-muted py-4">Sin antenas.</td></tr></tbody>
+          </table>
+        </div>
+        <div class="d-flex flex-wrap gap-2 mb-3">
+          <button id="triExportar" class="btn btn-sm btn-outline-secondary" type="button" disabled>Exportar CSV</button>
+          <button id="triKml" class="btn btn-sm btn-outline-secondary" type="button" disabled title="Para Google Earth o Google My Maps">Exportar KML</button>
+          <button id="triLimpiar" class="btn btn-sm btn-outline-danger ms-auto" type="button" disabled>Quitar todas</button>
+        </div>
+        <h3 class="h6">Resultado</h3>
+        <div id="triResultado" class="tri-resultado" aria-live="polite"><p class="small text-muted mb-0">Sin resultado todavía.</p></div>
+      </section>
+    </div>
+  </main>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script type="module" src="/public/js/triangulacion-pagina.js?v=1"></script>
+  <%- include('../includes/footer') %>
+</body>
+</html>

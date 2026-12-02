@@ -294,6 +294,12 @@ const maigretSearches = createMaigretSearches(pool);
 const spiderfootSearches = createSpiderfootSearches(pool);
 app.use('/api/bot', createTelegramApiRouter(pool, process.env, undefined, undefined, maigretSearches, spiderfootSearches));
 app.use('/planeacion-geografica', requireAuth, createPlaneacionRouter(pool));
+// Antenna triangulation is worked out in the browser; the server only serves the page.
+app.get('/triangulacion', requireAuth, (req, res) => {
+  // OSM tiles need a Referer; cross-origin requests send only the site origin.
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.render('pages/triangulacion');
+});
 app.use('/coincidencias', requireAuth, createCoincidenciasRouter(pool));
 app.use('/maigret', requireAuth, createMaigretRouter(pool, { searches: maigretSearches }));
 app.use('/spiderfoot', requireAuth, createSpiderfootRouter(pool, { searches: spiderfootSearches }));
