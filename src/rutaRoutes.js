@@ -15,7 +15,7 @@ const uploadStorage = multer.memoryStorage();
 const rutaUploadParser = multer({ storage: uploadStorage, limits: { fileSize: RUTA_MAX_FILE_SIZE } });
 const RUTA_PROCESSING_DELAY_MS = 10000;
 const router = forwardAsyncErrors(express.Router());
-const rutaStorageReady = pool.query(`
+const createRutaStorage = () => pool.query(`
   CREATE TABLE IF NOT EXISTS ruta_archivos (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     file_uuid CHAR(36) NOT NULL UNIQUE,
@@ -58,8 +58,21 @@ const rutaStorageReady = pool.query(`
   return true;
 });
 
+// If the database is unavailable when this runs, forget the failure so the next request retries
+// instead of failing until the process restarts.
+let rutaStorageReady = null;
+const ensureRutaStorage = () => {
+  if (!rutaStorageReady) {
+    rutaStorageReady = createRutaStorage().catch((error) => {
+      rutaStorageReady = null;
+      throw error;
+    });
+  }
+  return rutaStorageReady;
+};
+
 const cleanExpiredRutaFiles = async () => {
-  await rutaStorageReady;
+  await ensureRutaStorage();
   await pool.query('DELETE FROM ruta_archivos WHERE expires_at <= NOW()');
 };
 
@@ -95,7 +108,7 @@ const processRutaFile = async (job, buffer, extension, sourceMetadata, notificat
 };
 
 const resumePendingRutaFiles = async () => {
-  await rutaStorageReady;
+  await ensureRutaStorage();
   await pool.query(
     `UPDATE ruta_archivos
      SET status = 'error', error_message = 'El archivo no puede reanudarse porque fue cargado antes de habilitar el almacenamiento persistente.'
